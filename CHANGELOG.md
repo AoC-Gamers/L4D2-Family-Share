@@ -6,6 +6,10 @@ Todos los cambios relevantes de este proyecto se documentarán en este archivo.
 
 ### Added
 
+- Family Share Manager inicializa el historial desde el script SQL del driver, también en SQLite.
+
+- Family Share Manager admite tablas de historial en PostgreSQL, incluido el nombre de tabla configurado.
+
 - El código propio de lechuga se ofrece bajo GPL-3.0-only. El ZIP incluye el texto de la licencia y los avisos de terceros.
 - Core y manager 2.0.0 con APIs separadas; resolución de perfiles asíncrona por AccountID.
 - Excepciones persistentes exclusivas por AccountID del borrower y comandos administrativos.

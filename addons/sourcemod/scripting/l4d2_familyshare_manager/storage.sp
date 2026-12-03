@@ -15,6 +15,7 @@ bool g_bStorageReady;
 bool g_bPendingFileHealthy = true;
 char g_sPendingHistoryPath[PLATFORM_MAX_PATH];
 char g_sHistoryTable[64];
+char g_sQuotedHistoryTable[66];
 
 void Storage_Init()
 {
@@ -104,38 +105,105 @@ public void OnHistoryConnected(Database db, const char[] error, any generation)
 	g_dbHistory = db;
 	char driver[16];
 	db.Driver.GetIdentifier(driver, sizeof(driver));
-	char query[2048];
-	if (StrEqual(driver, "sqlite"))
+	FormatEx(g_sQuotedHistoryTable, sizeof(g_sQuotedHistoryTable), StrEqual(driver, "pgsql") ? "\"%s\"" : "`%s`", g_sHistoryTable);
+	if (!StrEqual(driver, "mysql") && !StrEqual(driver, "pgsql") && !StrEqual(driver, "sqlite"))
 	{
-		FormatEx(query, sizeof(query), "CREATE TABLE IF NOT EXISTS `%s` (id INTEGER PRIMARY KEY AUTOINCREMENT, borrower_name TEXT NOT NULL, borrower_accountid INTEGER NOT NULL, borrower_steamid64 TEXT, owner_name TEXT NOT NULL, owner_accountid INTEGER NOT NULL DEFAULT 0, owner_steamid64 TEXT, allowed INTEGER NOT NULL DEFAULT 0, enforced INTEGER NOT NULL DEFAULT 0, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);", g_sHistoryTable);
-		db.Query(OnHistoryTableCreated, query, generation);
+		LogError("[FamilyShare manager] unsupported SQL driver: %s", driver);
+		return;
 	}
-	else
+	Transaction txn = ReadSchema(driver);
+	if (txn != null)
+		db.Execute(txn, OnHistorySchemaLoaded, OnHistorySchemaFailed, generation);
+}
+
+Transaction ReadSchema(const char[] driver)
+{
+	char path[PLATFORM_MAX_PATH];
+	BuildPath(Path_SM, path, sizeof(path), "configs/sql-init/%s/l4d2_familyshare.sql", driver);
+	File file = OpenFile(path, "r");
+	if (file == null)
+	{
+		LogError("Cannot open SQL schema: %s", path);
+		return null;
+	}
+
+	// Packaged scripts terminate each statement with a semicolon at end of line.
+	Transaction txn = new Transaction();
+	char line[512], statement[4096];
+	int count;
+	bool oversized;
+	while (file.ReadLine(line, sizeof(line)))
+	{
+		if (strlen(line) == sizeof(line) - 1)
+		{
+			oversized = true;
+			break;
+		}
+		TrimString(line);
+		int length = strlen(line);
+		if (!length || strncmp(line, "--", 2) == 0)
+			continue;
+		if (strlen(statement) + length + 2 > sizeof(statement))
+		{
+			oversized = true;
+			break;
+		}
+		StrCat(statement, sizeof(statement), line);
+		if (line[length - 1] != ';')
+		{
+			StrCat(statement, sizeof(statement), " ");
+			continue;
+		}
+		if (!StrEqual(g_sHistoryTable, "l4d2_familyshare"))
+		{
+			// Keep index names distinct across custom tables and below the PostgreSQL identifier limit.
+			int hash = 5381;
+			for (int i = 0; g_sHistoryTable[i]; i++)
+				hash = hash * 33 + g_sHistoryTable[i];
+			char prefix[32];
+			FormatEx(prefix, sizeof(prefix), "idx_fs_%08x_", hash);
+			ReplaceString(statement, sizeof(statement), "idx_l4d2_familyshare_", prefix);
+			if (StrEqual(driver, "mysql"))
+				ReplaceString(statement, sizeof(statement), "`l4d2_familyshare`", g_sQuotedHistoryTable);
+			else
+				ReplaceString(statement, sizeof(statement), "l4d2_familyshare", g_sQuotedHistoryTable);
+		}
+		txn.AddQuery(statement);
+		statement[0] = '\0';
+		count++;
+	}
+	bool complete = !oversized && file.EndOfFile() && !statement[0] && count > 0;
+	delete file;
+	if (!complete)
+	{
+		LogError("Incomplete or oversized SQL schema: %s", path);
+		delete txn;
+	}
+	return txn;
+}
+
+public void OnHistorySchemaLoaded(Database db, any generation, int numQueries, DBResultSet[] results, any[] queryData)
+{
+	if (generation == g_iStorageGeneration)
 		Storage_CheckSchema(generation);
 }
 
-public void OnHistoryTableCreated(Database db, DBResultSet results, const char[] error, any generation)
+public void OnHistorySchemaFailed(Database db, any generation, int numQueries, const char[] error, int failIndex, any[] queryData)
 {
-	if (generation != g_iStorageGeneration || db != g_dbHistory)
-		return;
-	if (error[0])
-	{
-		LogError("[FamilyShare manager] event=history_table_failed error=%s", error);
-		return;
-	}
-	Storage_CheckSchema(generation);
+	if (generation == g_iStorageGeneration)
+		LogError("[FamilyShare manager] schema statement %d failed: %s", failIndex + 1, error);
 }
 
 void Storage_CheckSchema(int generation)
 {
 	char query[512];
-	FormatEx(query, sizeof(query), "SELECT borrower_name,borrower_accountid,borrower_steamid64,owner_name,owner_accountid,owner_steamid64,allowed,enforced FROM `%s` LIMIT 0;", g_sHistoryTable);
+	FormatEx(query, sizeof(query), "SELECT borrower_name,borrower_accountid,borrower_steamid64,owner_name,owner_accountid,owner_steamid64,allowed,enforced FROM %s LIMIT 0;", g_sQuotedHistoryTable);
 	g_dbHistory.Query(OnHistorySchemaChecked, query, generation);
 }
 
 public void OnHistorySchemaChecked(Database db, DBResultSet results, const char[] error, any generation)
 {
-	if (generation != g_iStorageGeneration || db != g_dbHistory)
+	if (generation != g_iStorageGeneration)
 		return;
 	if (error[0])
 	{
@@ -188,8 +256,8 @@ void Storage_Flush()
 			|| !g_dbHistory.Escape(detection.ownerSteamId64, ownerSid, sizeof(ownerSid)))
 			continue;
 		char query[2048];
-		FormatEx(query, sizeof(query), "INSERT INTO `%s` (borrower_name,borrower_accountid,borrower_steamid64,owner_name,owner_accountid,owner_steamid64,allowed,enforced) VALUES ('%s',%u,NULLIF('%s',''),'%s',%u,NULLIF('%s',''),%d,%d);",
-			g_sHistoryTable, borrowerName, detection.borrowerAccountId, borrowerSid,
+		FormatEx(query, sizeof(query), "INSERT INTO %s (borrower_name,borrower_accountid,borrower_steamid64,owner_name,owner_accountid,owner_steamid64,allowed,enforced) VALUES ('%s',%u,NULLIF('%s',''),'%s',%u,NULLIF('%s',''),%d,%d);",
+			g_sQuotedHistoryTable, borrowerName, detection.borrowerAccountId, borrowerSid,
 			ownerName, detection.ownerAccountId, ownerSid, detection.allowed, detection.enforced);
 		DataPack pack = new DataPack();
 		pack.WriteCell(detection.historyId);

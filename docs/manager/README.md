@@ -77,9 +77,7 @@ SQL es un módulo interno, sin plugin ni biblioteca independientes. Conserva
 borrower y owner por AccountID, SteamID64, nombres, excepción e intención de
 expulsión. `created_at` corresponde a la inserción en la base de datos.
 
-MySQL requiere el esquema de `configs/sql-init/mysql/`. Una instalación 1.4
-requiere la [migración](../migration/README.md); SQLite crea automáticamente una tabla nueva.
-No se modifica automáticamente un esquema existente.
+Al activar SQL, el manager ejecuta el archivo instalado en `configs/sql-init/<driver>/l4d2_familyshare.sql`. Se incluyen `mysql` (también MariaDB), `pgsql` y `sqlite`. El rol debe poder crear la tabla y los índices. El manager aplica el nombre configurado con `l4d2_familyshare_sql_table` y valida las columnas antes de enviar las filas pendientes. Para una instalación MySQL 1.4 existente aplica primero la [migración](../migration/README.md).
 
 La conexión hace hasta dos intentos, separados por 30 segundos. Cambiar
 configuración o ejecutar la configuración de un mapa reconcilia la conexión;
